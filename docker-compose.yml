@@ -1,0 +1,63 @@
+# Stage 2: Postgres, migrations, and the probe worker.
+# The api service is added in stage 3.
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:?set POSTGRES_DB in .env}
+    ports:
+      # Exposed so psql can reach it from the host. 5433 on the host side to
+      # avoid colliding with a locally installed PostgreSQL on 5432.
+      - "${POSTGRES_HOST_PORT:-5433}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 5s
+
+  # One-shot: runs migrations to head and exits. Other services wait for it to
+  # complete successfully, so no process ever starts against an old schema.
+  migrate:
+    build: .
+    command: ["alembic", "upgrade", "head"]
+    environment:
+      UPTIME_DATABASE_URL: ${UPTIME_DATABASE_URL:?set UPTIME_DATABASE_URL in .env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+
+  # Local development shape: the worker loops. In Kubernetes this same image
+  # runs as a CronJob with `--once` instead, which is why the mode is a flag on
+  # the command rather than a setting baked into the code.
+  worker:
+    build: .
+    command: ["python", "-m", "app.worker", "--loop"]
+    environment:
+      UPTIME_DATABASE_URL: ${UPTIME_DATABASE_URL:?set UPTIME_DATABASE_URL in .env}
+      UPTIME_LOG_LEVEL: ${UPTIME_LOG_LEVEL:-INFO}
+      UPTIME_FAILURE_THRESHOLD: ${UPTIME_FAILURE_THRESHOLD:-3}
+      UPTIME_TLS_EXPIRY_WARNING_DAYS: ${UPTIME_TLS_EXPIRY_WARNING_DAYS:-14}
+      UPTIME_WORKER_LOOP_INTERVAL_SECONDS: ${UPTIME_WORKER_LOOP_INTERVAL_SECONDS:-15}
+      UPTIME_WORKER_MAX_CONCURRENCY: ${UPTIME_WORKER_MAX_CONCURRENCY:-10}
+      UPTIME_ALERT_WEBHOOK_URL: ${UPTIME_ALERT_WEBHOOK_URL:-}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+    # The worker holds no state and its cycles are independently committed, so
+    # restarting it is always safe.
+    restart: unless-stopped
+    # SIGTERM breaks the loop between cycles; give an in-flight cycle time to
+    # finish committing rather than killing it mid-transaction.
+    stop_grace_period: 30s
+
+volumes:
+  pgdata:

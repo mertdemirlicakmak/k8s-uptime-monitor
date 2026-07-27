@@ -1,0 +1,10 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(export UPTIME_DATABASE_URL='postgresql+asyncpg://uptime:uptime_local_dev@localhost:5433/uptime')",
+      "Bash(.venv/bin/alembic upgrade *)",
+      "Bash(.venv/bin/alembic check *)",
+      "Bash(docker compose *)"
+    ]
+  }
+}
